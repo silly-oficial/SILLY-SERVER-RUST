@@ -5,7 +5,8 @@ use axum::{
 };
 use futures_util::StreamExt;
 use std::{
-    collections::HashMap, fs::File, io::{Seek, SeekFrom},
+    collections::{HashMap, hash_map::RandomState}, fs::File, io::{Seek, SeekFrom},
+    hash::BuildHasher,
     sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}},
     time::{Duration, Instant},
 };
@@ -13,6 +14,9 @@ use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
 pub const MAX_CONNECTIONS: usize = 32;
+pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_PENDING_OPENS: usize = 8;
+const MAX_VIEWERS: usize = 1024;
 pub const VIEWER_WINDOW: Duration = Duration::from_secs(90);
 pub fn parse_range(value: &str, size: u64) -> Option<(u64, u64)> {
     let (unit, range) = value.trim().split_once('=')?;
@@ -34,21 +38,37 @@ pub fn parse_range(value: &str, size: u64) -> Option<(u64, u64)> {
 pub fn valid_id(id: &str) -> bool {
     (id.len() <= 19 && !id.starts_with('0') && !id.is_empty()
         && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<i64>().is_ok())
-        || (id.len() == 36 && uuid::Uuid::parse_str(id).map(|v| v.to_string() == id).unwrap_or(false))
+        || (id.len() == 36 && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_digit() || (b'a'..=b'f').contains(&b) }
+        }))
 }
 
+// Store a keyed, session-local fingerprint instead of duplicating IP/UA strings.
 #[derive(Default)]
-pub struct Viewers(Mutex<HashMap<(String, String), Instant>>);
+pub struct Viewers {
+    seen: Mutex<HashMap<u64, Instant>>,
+    hash: RandomState,
+}
+fn prefix_chars(s: &str, max: usize) -> &str {
+    match s.char_indices().nth(max) { Some((i, _)) => &s[..i], None => s }
+}
 impl Viewers {
-    pub fn record(&self, key: (String, String), now: Instant) {
-        let mut m = self.0.lock().unwrap();
-        m.insert(key, now);
-        if m.len() > 1024 {
-            if let Some(old) = m.iter().min_by_key(|(_, t)| **t).map(|(k, _)| k.clone()) { m.remove(&old); }
+    pub fn key(&self, ip: &str, agent: &str) -> u64 {
+        self.hash.hash_one((prefix_chars(ip, 64), prefix_chars(agent, 256)))
+    }
+    pub fn record(&self, key: u64, now: Instant) {
+        let mut m = self.seen.lock().unwrap();
+        if let Some(last) = m.get_mut(&key) { *last = now; return; }
+        if m.len() >= MAX_VIEWERS {
+            m.retain(|_, t| now.saturating_duration_since(*t) < VIEWER_WINDOW);
+            if m.len() >= MAX_VIEWERS {
+                if let Some(old) = m.iter().min_by_key(|(_, t)| **t).map(|(&k, _)| k) { m.remove(&old); }
+            }
         }
+        m.insert(key, now);
     }
     pub fn count_at(&self, now: Instant) -> usize {
-        let mut m = self.0.lock().unwrap();
+        let mut m = self.seen.lock().unwrap();
         m.retain(|_, t| now.saturating_duration_since(*t) < VIEWER_WINDOW);
         m.len()
     }
@@ -58,9 +78,10 @@ impl Viewers {
 pub struct Capacity {
     active: AtomicUsize,
     limit: Arc<AtomicUsize>,
+    opens: Arc<tokio::sync::Semaphore>,
 }
 impl Capacity {
-    pub fn new(limit: Arc<AtomicUsize>) -> Self { Self { active: AtomicUsize::new(0), limit } }
+    pub fn new(limit: Arc<AtomicUsize>) -> Self { Self { active: AtomicUsize::new(0), limit, opens: Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_OPENS)) } }
     pub fn active(&self) -> usize { self.active.load(Ordering::Acquire) }
     pub fn acquire(self: &Arc<Self>) -> Option<Permit> {
         let mut n = self.active();
@@ -103,13 +124,13 @@ fn empty(code: StatusCode) -> Response { response(code, Body::empty()) }
 fn put(r: &mut Response, name: header::HeaderName, value: impl ToString) {
     r.headers_mut().insert(name, value.to_string().parse().unwrap());
 }
-async fn serve(State(s): State<Arc<HttpState>>, method: Method, uri: Uri, headers: HeaderMap) -> Response {
-    if method == Method::GET && uri.path() == format!("/probe/{}", s.probe) {
+async fn serve(State(s): State<Arc<HttpState>>, method: Method, uri: Uri, mut headers: HeaderMap) -> Response {
+    if method == Method::GET && uri.path().strip_prefix("/probe/") == Some(s.probe.as_str()) {
         return response(StatusCode::OK, Body::from(s.probe.clone()));
     }
-    let Some(id) = uri.path().strip_prefix("/stream/").and_then(|p| p.strip_suffix(".mp4")).filter(|p| valid_id(p)) else {
+    if !uri.path().strip_prefix("/stream/").and_then(|p| p.strip_suffix(".mp4")).is_some_and(valid_id) {
         return empty(StatusCode::NOT_FOUND);
-    };
+    }
     if method == Method::OPTIONS { return empty(StatusCode::NO_CONTENT); }
     if method != Method::GET && method != Method::HEAD {
         let mut r = empty(StatusCode::METHOD_NOT_ALLOWED);
@@ -126,14 +147,22 @@ async fn serve(State(s): State<Arc<HttpState>>, method: Method, uri: Uri, header
             }
         }
     } else { None };
-    let range = headers.get(header::RANGE).map(|v| v.to_str().unwrap_or("").to_owned());
-    let id = id.to_owned();
+    // Reject excess metadata/file-open work instead of accumulating an unbounded
+    // blocking-task queue (HEAD requests also use this gate).
+    let Ok(open_guard) = s.capacity.opens.clone().try_acquire_owned() else {
+        let mut r = empty(StatusCode::SERVICE_UNAVAILABLE);
+        put(&mut r, header::RETRY_AFTER, 2);
+        return r;
+    };
+    let range = headers.remove(header::RANGE);
     let resolver = s.resolve.clone();
     let opened = tokio::task::spawn_blocking(move || {
-        let mut f = resolver(&id)?;
+        let _open_guard = open_guard;
+        let id = uri.path().strip_prefix("/stream/")?.strip_suffix(".mp4")?;
+        let mut f = resolver(id)?;
         let size = f.seek(SeekFrom::End(0)).ok()?;
         if size == 0 { return None; }
-        let window = range.as_ref().map(|v| parse_range(v, size));
+        let window = range.as_ref().map(|v| parse_range(v.to_str().unwrap_or(""), size));
         let (start, end) = match window {
             Some(None) => return Some(Err(size)),
             Some(Some(pair)) => pair,
@@ -154,12 +183,17 @@ async fn serve(State(s): State<Arc<HttpState>>, method: Method, uri: Uri, header
     };
     let length = end - start + 1;
     let body = if method == Method::HEAD { Body::empty() } else {
-        let key = (
-            headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).unwrap_or("127.0.0.1").chars().take(64).collect::<String>(),
-            headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").chars().take(256).collect::<String>(),
+        let key = s.viewers.key(
+            headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty()).unwrap_or("127.0.0.1"),
+            headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or(""),
         );
         let viewers = s.viewers.clone();
-        let mut reader = ReaderStream::with_capacity(tokio::fs::File::from_std(file).take(length), 64 * 1024);
+        // Bound both Tokio's file-read buffer and the response frame size.
+        // Take limits total reads to the selected Range, ReaderStream yields owned Bytes
+        // with backpressure and no whole-file/range buffering or payload clone.
+        let mut file = tokio::fs::File::from_std(file);
+        file.set_max_buf_size(STREAM_CHUNK_BYTES);
+        let mut reader = ReaderStream::with_capacity(file.take(length), STREAM_CHUNK_BYTES);
         Body::from_stream(async_stream::stream! {
             let _permit = permit;
             let mut last: Option<Instant> = None;
@@ -170,7 +204,7 @@ async fn serve(State(s): State<Arc<HttpState>>, method: Method, uri: Uri, header
                         left -= bytes.len() as u64;
                         let now = Instant::now();
                         if last.map(|t| now.duration_since(t) >= Duration::from_secs(1)).unwrap_or(true) {
-                            viewers.record(key.clone(), now); last = Some(now);
+                            viewers.record(key, now); last = Some(now);
                         }
                         yield Ok::<Bytes, std::io::Error>(bytes);
                     }
@@ -216,8 +250,9 @@ mod tests {
         let b = cap.acquire().unwrap();
         drop(a); drop(b); assert_eq!(cap.active(),0);
         let v = Viewers::default(); let now = Instant::now();
-        v.record(("ip".into(),"agent".into()),now);
-        v.record(("ip".into(),"agent".into()),now);
+        let key=v.key("ip","agent");
+        v.record(key,now);
+        v.record(key,now);
         assert_eq!(v.count_at(now),1);
         assert_eq!(v.count_at(now+VIEWER_WINDOW),0);
     }
@@ -255,6 +290,67 @@ mod tests {
         let rejected = r.clone().oneshot(Request::builder().uri("/stream/1.mp4").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(rejected.status(),503);
         drop(held); assert_eq!(cap.active(),0);
+    }
+    #[tokio::test]
+    async fn bounded_frames_and_cancel_large_range() {
+        let temp=tempfile::NamedTempFile::new().unwrap();
+        temp.as_file().set_len(5_000_000_000).unwrap();
+        let path=temp.path().to_owned();
+        let cap=Arc::new(Capacity::new(Arc::new(AtomicUsize::new(2))));
+        let viewers=Arc::new(Viewers::default());
+        let r=router(Arc::new(HttpState{probe:"x".into(),capacity:cap.clone(),viewers:viewers.clone(),resolve:Arc::new(move |_|File::open(&path).ok())}));
+        let req=|| Request::builder().uri("/stream/1.mp4").header("range","bytes=100-4999999999").header("cf-connecting-ip","192.0.2.1").header("user-agent","player").body(Body::empty()).unwrap();
+        let res=r.clone().oneshot(req()).await.unwrap();
+        assert_eq!(res.status(),206);
+        assert_eq!(res.headers()["content-length"],"4999999900");
+        let mut stream=res.into_body().into_data_stream();
+        for _ in 0..8 {let b=stream.next().await.unwrap().unwrap();assert!(!b.is_empty()&&b.len()<=STREAM_CHUNK_BYTES);}
+        assert_eq!(cap.active(),1);
+        assert_eq!(viewers.count(),1);
+        drop(stream);
+        assert_eq!(cap.active(),0);
+        let mut second=r.oneshot(req()).await.unwrap().into_body().into_data_stream();
+        assert!(second.next().await.unwrap().unwrap().len()<=STREAM_CHUNK_BYTES);
+        assert_eq!(viewers.count(),1);
+        drop(second);assert_eq!(cap.active(),0);
+    }
+    #[tokio::test]
+    async fn exact_range_across_multiple_chunks() {
+        let mut temp=tempfile::NamedTempFile::new().unwrap();
+        let expected:Vec<u8>=(0..(STREAM_CHUNK_BYTES*3+33)).map(|i|(i%251) as u8).collect();
+        temp.write_all(&expected).unwrap();
+        let path=temp.path().to_owned();
+        let cap=Arc::new(Capacity::new(Arc::new(AtomicUsize::new(8))));
+        let r=router(Arc::new(HttpState{probe:"x".into(),capacity:cap.clone(),viewers:Arc::new(Viewers::default()),resolve:Arc::new(move |_|File::open(&path).ok())}));
+        let end=STREAM_CHUNK_BYTES*2+19;
+        let res=r.oneshot(Request::builder().uri("/stream/1.mp4").header("range",format!("bytes=17-{end}")).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(),206);
+        let mut stream=res.into_body().into_data_stream();
+        let mut pos=17;
+        while let Some(chunk)=stream.next().await {let chunk=chunk.unwrap();assert!(chunk.len()<=STREAM_CHUNK_BYTES);assert_eq!(&chunk[..],&expected[pos..pos+chunk.len()]);pos+=chunk.len();}
+        assert_eq!(pos,end+1);assert_eq!(cap.active(),0);
+    }
+    #[tokio::test]
+    async fn metadata_open_gate_bounds_backlog() {
+        let cap=Arc::new(Capacity::new(Arc::new(AtomicUsize::new(32))));
+        let mut slots=Vec::new();
+        for _ in 0..MAX_PENDING_OPENS {slots.push(cap.opens.clone().try_acquire_owned().unwrap());}
+        let r=router(Arc::new(HttpState{probe:"x".into(),capacity:cap.clone(),viewers:Arc::new(Viewers::default()),resolve:Arc::new(|_|panic!("open should not run"))}));
+        for method in ["HEAD","GET"] {
+            let res=r.clone().oneshot(Request::builder().method(method).uri("/stream/1.mp4").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(),503);assert_eq!(res.headers()["retry-after"],"2");assert_eq!(cap.active(),0);
+        }
+        drop(slots);assert_eq!(cap.opens.available_permits(),MAX_PENDING_OPENS);
+    }
+    #[test]
+    fn viewer_map_bounded_and_unicode_safe() {
+        let v=Viewers::default();let now=Instant::now();
+        for i in 0..2000 {v.record(v.key(&i.to_string(),"player"),now);}
+        assert_eq!(v.count_at(now),MAX_VIEWERS);
+        let a="é".repeat(300);
+        let b="é".repeat(256);
+        assert_eq!(v.key("ip",&a),v.key("ip",&b));
+        assert_eq!(v.count_at(now+VIEWER_WINDOW),0);
     }
     #[tokio::test]
     async fn sparse_large_file() {

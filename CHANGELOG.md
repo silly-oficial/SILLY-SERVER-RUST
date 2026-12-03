@@ -1,4 +1,10 @@
 # Changelog
+## 3.0.2
+- Inicialização JNI protegida; catálogo existente não é regravado na abertura; erros não encerram a interface.
+- Substitui classes de interface personalizadas por widgets Android, preservando ícones, cartões, progresso e margens.
+- Streaming com buffers explícitos de 64 KiB, limite de 2 workers/6 threads bloqueantes e 8 aberturas pendentes.
+- Identificadores de espectadores compactos, sem clones por atualização; serviço consulta estado reduzido.
+- Testes de Range grande, cancelamento, limites de memória por bloco e fila de abertura.
 ## 3.0.1
 - Restaura margens de 18 dp, áreas seguras, gradiente e cartões translúcidos da interface original.
 - Restaura ícones de cadeado, reprodução, cópia, remoção e ações inferiores, sem sombras individuais.

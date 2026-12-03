@@ -145,17 +145,18 @@ impl App {
         }
     }
     fn resolve(&self,id:&str)->Option<File>{
-        let uri=self.catalog.lock().unwrap().documents.iter().find(|d|d.id.to_string()==id||d.legacy.as_deref()==Some(id))?.uri.clone();
+        let numeric=id.parse::<i64>().ok();
+        let uri=self.catalog.lock().unwrap().documents.iter().find(|d|numeric==Some(d.id)||d.legacy.as_deref()==Some(id))?.uri.clone();
         self.platform.open(&uri)
     }
-    fn snapshot(&self)->String{
+    fn snapshot(&self, include_videos:bool)->String{
         let session=self.session.lock().unwrap().clone();
         let (state,detail,active,viewers)=if let Some(s)=session{
             let (state,detail)=s.status.lock().unwrap().clone();
             (state,detail,s.capacity.active(),s.viewers.count())
         }else{("offline".into(),String::new(),0,0)};
         let c=self.catalog.lock().unwrap();
-        let videos:Vec<_>=c.documents.iter().map(|d|json!({"id":d.id,"name":d.name,"missing":d.missing,"link":if state=="online"&&!d.missing {format!("{detail}/stream/{}.mp4",d.id)}else{String::new()}})).collect();
+        let videos:Vec<_>=c.documents.iter().filter(|_|include_videos).map(|d|json!({"id":d.id,"name":d.name,"missing":d.missing,"link":if state=="online"&&!d.missing {format!("{detail}/stream/{}.mp4",d.id)}else{String::new()}})).collect();
         json!({"state":state,"detail":detail,"active":active,"viewers":viewers,"limit":c.limit,"videos":videos}).to_string()
     }
     fn start(self:&Arc<Self>)->bool{
@@ -180,7 +181,7 @@ impl App {
     }
 }
 fn run(app:Arc<App>,s:&Arc<Session>)->Result<(),String>{
-    let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(36).enable_all().build().map_err(|e|e.to_string())?;
+    let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(6).thread_keep_alive(Duration::from_secs(10)).enable_all().build().map_err(|e|e.to_string())?;
     let listener=rt.block_on(async{tokio::net::TcpListener::bind(("127.0.0.1",0)).await}).map_err(|e|e.to_string())?;
     let port=listener.local_addr().map_err(|e|e.to_string())?.port();
     let token=uuid::Uuid::new_v4().to_string();
@@ -248,22 +249,36 @@ pub extern "system" fn Java_baby_silly_server_NativeBridge_init(mut env:JNIEnv, 
     let result=(||->Result<(),String>{
         fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
         let path=dir.join("catalog.json");
-        let catalog=if path.exists(){serde_json::from_slice::<Catalog>(&fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?}else{Catalog::migrate(&legacy,limit.max(1) as usize)};
+        let existed=path.exists();
+        let catalog=if existed{
+            // Do not overwrite a malformed catalogue; keep it intact for recovery.
+            serde_json::from_reader::<_,Catalog>(File::open(&path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?
+        }else{
+            let pending=dir.join("catalog.json.tmp");
+            if pending.exists() {
+                match File::open(&pending).ok().and_then(|f|serde_json::from_reader::<_,Catalog>(f).ok()) {
+                    Some(c)=>c,
+                    None=>Catalog::migrate(&legacy,limit.max(1) as usize),
+                }
+            } else {Catalog::migrate(&legacy,limit.max(1) as usize)}
+        };
         let platform=Platform{vm:env.get_java_vm().map_err(|e|e.to_string())?,class:env.new_global_ref(cls).map_err(|e|e.to_string())?};
         let app=Arc::new(App{platform,dir,binary,limit:Arc::new(AtomicUsize::new(catalog.limit.clamp(1,32))),catalog:Mutex::new(catalog),session:Mutex::new(None)});
-        app.save(&app.catalog.lock().unwrap())?;
+        if !existed { app.save(&app.catalog.lock().unwrap())?; }
         APP.set(app).map_err(|_|"Já inicializado.".to_owned())?;Ok(())
     })();
     out(&mut env,result.err().unwrap_or_default())
 }
 #[no_mangle]
-pub extern "system" fn Java_baby_silly_server_NativeBridge_snapshot(mut env:JNIEnv,_:JClass)->jstring{out(&mut env,APP.get().map(|a|a.snapshot()).unwrap_or_else(||"{}".into()))}
+pub extern "system" fn Java_baby_silly_server_NativeBridge_snapshot(mut env:JNIEnv,_:JClass)->jstring{out(&mut env,APP.get().map(|a|a.snapshot(true)).unwrap_or_else(||"{}".into()))}
 #[no_mangle]
-pub extern "system" fn Java_baby_silly_server_NativeBridge_add(mut env:JNIEnv,_:JClass,uri:JString)->jstring{let uri=string(&mut env,uri);out(&mut env,message(APP.get().unwrap().add(uri)))}
+pub extern "system" fn Java_baby_silly_server_NativeBridge_serviceSnapshot(mut env:JNIEnv,_:JClass)->jstring{out(&mut env,APP.get().map(|a|a.snapshot(false)).unwrap_or_else(||"{}".into()))}
 #[no_mangle]
-pub extern "system" fn Java_baby_silly_server_NativeBridge_remove(mut env:JNIEnv,_:JClass,id:jlong)->jstring{out(&mut env,message(APP.get().unwrap().remove(id)))}
+pub extern "system" fn Java_baby_silly_server_NativeBridge_add(mut env:JNIEnv,_:JClass,uri:JString)->jstring{let uri=string(&mut env,uri);out(&mut env,message(APP.get().ok_or_else(||"Servidor não inicializado.".to_owned()).and_then(|app|app.add(uri))))}
 #[no_mangle]
-pub extern "system" fn Java_baby_silly_server_NativeBridge_setLimit(mut env:JNIEnv,_:JClass,n:jint)->jstring{out(&mut env,message(APP.get().unwrap().set_limit(n as usize)))}
+pub extern "system" fn Java_baby_silly_server_NativeBridge_remove(mut env:JNIEnv,_:JClass,id:jlong)->jstring{out(&mut env,message(APP.get().ok_or_else(||"Servidor não inicializado.".to_owned()).and_then(|app|app.remove(id))))}
+#[no_mangle]
+pub extern "system" fn Java_baby_silly_server_NativeBridge_setLimit(mut env:JNIEnv,_:JClass,n:jint)->jstring{out(&mut env,message(APP.get().ok_or_else(||"Servidor não inicializado.".to_owned()).and_then(|app|app.set_limit(n as usize))))}
 #[no_mangle]
 pub extern "system" fn Java_baby_silly_server_NativeBridge_validate(_:JNIEnv,_:JClass){if let Some(a)=APP.get(){a.validate();}}
 #[no_mangle]

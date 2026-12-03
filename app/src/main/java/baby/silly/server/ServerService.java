@@ -27,7 +27,7 @@ public final class ServerService extends Service {
     private final Runnable update = new Runnable() {
         @Override public void run() {
             if (!running) return;
-            JSONObject state = NativeBridge.state();
+            JSONObject state = NativeBridge.serviceState();
             String status = state.optString("state");
             if ("error".equals(status) || "offline".equals(status)) { stopSelf(); return; }
             String message = "online".equals(status) ? "Servidor HTTPS online" : "Conectando ao túnel HTTPS…";
@@ -41,6 +41,7 @@ public final class ServerService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
         if (running) return START_NOT_STICKY;
+        if (!NativeBridge.isReady()) { stopSelf(); return START_NOT_STICKY; }
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("server","Servidor MP4",NotificationManager.IMPORTANCE_LOW));
         Notification n = notification("Conectando ao túnel HTTPS…");
@@ -70,7 +71,7 @@ public final class ServerService extends Service {
                 .setOngoing(true).addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"Parar",stop).build()).build();
     }
     @Override public void onDestroy() {
-        running=false;handler.removeCallbacks(update);NativeBridge.stop();
+        running=false;handler.removeCallbacks(update);if(NativeBridge.isReady())NativeBridge.stop();
         if (wifi!=null && wifi.isHeld()) wifi.release();
         if (cpu!=null && cpu.isHeld()) cpu.release();
         stopForeground(STOP_FOREGROUND_REMOVE);

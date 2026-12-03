@@ -1,4 +1,6 @@
 plugins { id("com.android.application") }
+val selectedAbi = providers.gradleProperty("sillyAbi").orElse("arm64-v8a").get()
+check(selectedAbi in setOf("arm64-v8a", "x86_64"))
 android {
     namespace = "baby.silly.server"
     compileSdk = 36
@@ -11,9 +13,9 @@ android {
         applicationId = "baby.silly.server"
         minSdk = 31
         targetSdk = 36
-        versionCode = 9
-        versionName = "3.0.1"
-        ndk { abiFilters += "arm64-v8a" }
+        versionCode = 10
+        versionName = "3.0.2"
+        ndk { abiFilters += selectedAbi }
     }
     packaging.jniLibs {
         useLegacyPackaging = true
@@ -27,7 +29,7 @@ android {
 tasks.named("preBuild") {
     doFirst {
         for (name in listOf("libcloudflared.so", "libsilly_server.so")) {
-            check(file("src/main/jniLibs/arm64-v8a/$name").isFile) { "Execute os scripts de compilação nativa: $name" }
+            check(file("src/main/jniLibs/$selectedAbi/$name").isFile) { "Execute os scripts de compilação nativa: $name" }
         }
     }
 }

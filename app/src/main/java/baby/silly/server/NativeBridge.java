@@ -20,19 +20,39 @@ import javax.net.ssl.HttpsURLConnection;
 
 /** Android API adapter. Catalog, limits, HTTP, tunnel supervision and state live in Rust. */
 final class NativeBridge {
-    static { System.loadLibrary("silly_server"); }
+    private static volatile boolean ready;
+    private static volatile String setupError = "Inicializando o servidor…";
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static Application context;
     static void setup(Application app) {
         context = app;
-        String legacy = new JSONObject(app.getSharedPreferences("selected_mp4", Context.MODE_PRIVATE).getAll()).toString();
-        int limit = app.getSharedPreferences("server_settings", Context.MODE_PRIVATE).getInt("connection_limit", 8);
-        String error = init(app.getNoBackupFilesDir().getAbsolutePath(),
-                new File(app.getApplicationInfo().nativeLibraryDir, "libcloudflared.so").getAbsolutePath(), legacy, limit);
-        if (error == null || !error.isEmpty()) throw new IllegalStateException("Catálogo Rust: " + error);
+        try {
+            System.loadLibrary("silly_server");
+            String legacy = new JSONObject(app.getSharedPreferences("selected_mp4", Context.MODE_PRIVATE).getAll()).toString();
+            int limit = app.getSharedPreferences("server_settings", Context.MODE_PRIVATE).getInt("connection_limit", 8);
+            String error = init(app.getNoBackupFilesDir().getAbsolutePath(),
+                    new File(app.getApplicationInfo().nativeLibraryDir, "libcloudflared.so").getAbsolutePath(), legacy, limit);
+            if (error == null || !error.isEmpty()) {
+                setupError = "Não foi possível abrir o catálogo. Os vídeos não foram apagados.";
+                android.util.Log.e("SillyServer","Falha na inicialização do catálogo");
+                return;
+            }
+            ready = true;
+            setupError = "";
+        } catch (LinkageError | RuntimeException e) {
+            setupError = "Não foi possível inicializar o servidor nativo (" + e.getClass().getSimpleName() + ").";
+            android.util.Log.e("SillyServer","Falha ao inicializar o núcleo nativo",e);
+        }
     }
+    static boolean isReady() { return ready; }
+    static String initializationError() { return setupError; }
     private static native String init(String dir, String binary, String legacy, int limit);
     static native String snapshot();
+    private static native String serviceSnapshot();
+    static JSONObject serviceState() {
+        if (!ready) return state();
+        try { return new JSONObject(serviceSnapshot()); } catch (LinkageError | Exception e) { return state(); }
+    }
     static native String add(String uri);
     static native String remove(long id);
     static native String setLimit(int value);
@@ -86,7 +106,13 @@ final class NativeBridge {
         finally { if (connection != null) connection.disconnect(); }
     }
     static JSONObject state() {
-        try { return new JSONObject(snapshot()); }
-        catch (Exception e) { return new JSONObject(); }
+        try {
+            if (ready) return new JSONObject(snapshot());
+            return new JSONObject().put("state","error").put("detail",setupError).put("limit",8);
+        } catch (LinkageError | Exception e) {
+            JSONObject state = new JSONObject();
+            try {state.put("state","error").put("detail","Falha ao consultar o servidor.");} catch (Exception ignored) {}
+            return state;
+        }
     }
 }
