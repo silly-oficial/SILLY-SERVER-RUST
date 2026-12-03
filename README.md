@@ -1,61 +1,31 @@
-# Silly Server
+# SILLY SERVER — Android / Rust
 
-Aplicativo Android ARM64 que compartilha arquivos MP4 por HTTPS. Selecione
-**Adicionar MP4**, escolha arquivos no seletor do Android e toque em
-**Iniciar Servidor**. Quando aparecer **Online**, use **Copiar Link MP4**
-ao lado de um arquivo. Cole o endereço em um navegador ou player que aceite MP4.
+Servidor MP4 Android ARM64 (Android 12+, API 31). Selecione **Adicionar MP4**, escolha um ou vários vídeos e pressione **Iniciar Servidor**. Quando o túnel HTTPS estiver Online, copie o link de um vídeo para reproduzi-lo em um navegador ou player compatível. O link é público para qualquer pessoa que o conheça e expira ao parar/reiniciar o túnel. Nenhum MP4 é copiado para o aplicativo.
 
-O app guarda somente a referência e o nome de cada vídeo. A leitura é feita
-diretamente pelo Android com acesso persistente ao documento. Se o arquivo for
-movido, apagado ou ficar inacessível, selecione-o de novo. Alguns provedores
-remotos entregam somente um fluxo sequencial, que não permite seek. Nesses
-casos, selecione o MP4 salvo no aparelho pelo seletor **Arquivos**.
+## Arquitetura
 
-## Túnel
+- Rust: HTTP assíncrono Axum/Tokio, streaming de 64 KiB com contrapressão, arquivos de 64 bits, GET/HEAD/OPTIONS, Range 206/416, CORS, capacidade de 1–32 transferências, espectadores por IP/agente durante 90 s, catálogo e configuração persistentes, supervisão e reconexão do túnel.
+- JNI: adaptadores Java para Activity, widgets Android, Storage Access Framework (permissão persistente e transferência de descritor), foreground service, notificações, wake locks, área de transferência e verificação HTTPS com a cadeia de confiança do Android. Sem Kotlin, Compose, NanoHTTPD ou WebView.
+- Cloudflare: cliente oficial cloudflared (dependência externa escrita em Go, não reimplementada); permanece o protocolo HTTP/2 e Quick Tunnel sem conta. O servidor local escuta apenas em 127.0.0.1 e verifica um token aleatório via HTTPS antes de publicar links.
+- Identificador de pacote mantido: baby.silly.server. O catálogo migra referências e IDs numéricos/UUID de versões anteriores na primeira execução; não apaga vídeos originais. Atualizações Android exigem a mesma chave de assinatura.
 
-O app usa um Quick Tunnel da Cloudflare, sem conta, com um endereço HTTPS
-temporário. Ao parar ou reiniciar o túnel, os links anteriores deixam de
-funcionar. Qualquer pessoa com um link ativo pode assistir. Mantenha o Galaxy
-ligado e conectado. A notificação do serviço oferece o comando **Parar**.
+Os provedores de armazenamento precisam permitir seek; arquivos vazios ou indisponíveis não são servidos. A notificação permite parar o serviço. Configure exceção de bateria se necessário. Quick Tunnels são destinados a testes/desenvolvimento, têm disponibilidade não garantida e exigem rede capaz de alcançar a Cloudflare via TCP 7844. Espectadores recentes são uma estimativa, não número de pessoas únicas.
 
-Quick Tunnels são destinados a testes e desenvolvimento, têm limite de 200
-requisições em andamento e não têm garantia de disponibilidade. O servidor
-local limita a seis leituras simultâneas. A rede precisa alcançar o serviço
-da Cloudflare por HTTPS e permitir a conexão do túnel em TCP 7844. A
-disponibilidade com a tela apagada depende das regras de energia do Android
-e da Samsung.
+## Build
 
-Uma atualização de uma versão anterior deixa a lista nova vazia. Selecione os
-MP4 originais. O app não apaga os vídeos gerenciados pelas versões antigas.
-
-## Build local
-
-Use JDK 17 ou 21, Go 1.27.4, Android SDK 36 e NDK r28c em Linux x86-64.
-Com `ANDROID_HOME` configurado:
+Linux x86-64, JDK 17/21, Rust stable, SDK Android 36, NDK 28.2.13676358 e Go 1.27.4 (cliente oficial). Configure ANDROID_HOME, instale as ferramentas e execute:
 
 ```sh
+cd rust && cargo test --all-targets && cd ..
+./scripts/build-rust.sh
 ./scripts/build-cloudflared.sh
-./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :app:lintDebug :app:assembleDebug
 ```
 
-O APK debug ARM64 fica em `app/build/outputs/apk/debug/app-debug.apk`. O
-`cloudflared` é compilado a partir do código oficial verificado pelo SHA-256
-e entregue como executável nativo extraível no APK. O serviço HTTP escuta
-somente em `127.0.0.1` e o túnel confirma a conexão com uma requisição HTTPS
-antes de exibir o endereço público.
+O GitHub Actions verifica os testes, compila as duas bibliotecas nativas, executa lint, monta e verifica a assinatura do APK ARM64 e disponibiliza o APK e SHA-256 em **Actions → SILLY SERVER-APK**. Na main, uma execução bem-sucedida também anexa o APK a uma Release em rascunho.
 
-[Documentação de Quick Tunnels](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/)
+APK local: app/build/outputs/apk/debug/app-debug.apk. A assinatura debug serve para instalação/teste, não distribuição na Play Store.
 
-## Contagem de espectadores
+## Validação
 
-**Transferências em andamento** conta as respostas MP4 que estão enviando
-dados e aplica o limite configurado. O player pode continuar exibindo vídeo
-do buffer depois que uma resposta termina.
-
-**Espectadores recentes** estima os clientes que receberam dados de vídeo nos
-últimos 90 segundos. Requisições Range do mesmo endereço IP e agente do player
-contam uma vez. Pessoas com a mesma combinação podem aparecer como um único
-espectador. A contagem é mantida em memória e termina com o servidor.
-
-No GitHub, o workflow **Silly Server Android** compila o cloudflared, executa
-os testes e anexa o APK ARM64 direto a um rascunho em **Releases**.
+Os testes automatizados cobrem Range completo e parcial, HEAD, OPTIONS, CORS, rejeição de métodos e IDs, limite de transmissões, cancelamento de corpo, espectadores e arquivos esparsos acima de 4 GB. É necessário testar num aparelho Android ARM64 o seletor, a migração, o funcionamento com a tela apagada e o Quick Tunnel real. Não foram medidos ganhos de desempenho.

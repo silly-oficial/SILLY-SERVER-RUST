@@ -1,8 +1,11 @@
 .gradle/
-.kotlin/
 **/build/
 local.properties
+.idea/
+*.iml
+app/src/main/jniLibs/
+rust/target/
+release-artifacts/
+*.apk
 *.jks
 *.keystore
-
-app/src/main/jniLibs/**/libcloudflared.so

@@ -1,10 +1,7 @@
 # Changelog
-
-## 2.0.0 debug
-
-- Tela única para iniciar ou parar o servidor, adicionar MP4, copiar o link
-  público e remover referências da lista.
-- Acesso persistente aos arquivos com o seletor Android, streaming sob
-  demanda e suporte a Range, HEAD e CORS.
-- HTTPS temporário via Cloudflare Quick Tunnel. Sem configuração no roteador,
-  domínio próprio ou certificado manual no aplicativo.
+## 3.0.0
+- Substituição do núcleo Kotlin/NanoHTTPD pelo servidor Rust/Tokio/Axum.
+- Catálogo persistente, migração de referências, controle de transferências e monitoramento do túnel em Rust.
+- Interface com widgets Android e adaptadores JNI; preservado pacote, ícone e suporte ARM64.
+- Build CI com testes Rust, lint Android, APK assinado para testes e SHA-256.
+- Cloudflared oficial mantido como dependência externa.
