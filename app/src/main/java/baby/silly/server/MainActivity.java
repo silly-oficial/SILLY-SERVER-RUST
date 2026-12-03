@@ -315,7 +315,7 @@ public final class MainActivity extends Activity {
             LinearLayout c=card(),line=row(),meta=column();
             line.setGravity(Gravity.TOP);
             addIcon(line,R.drawable.ic_silly_play,36,20,10);
-            TextView nameView=text(name,16,INK,true);nameView.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+            TextView nameView=text(name,16,INK,true);nameView.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
             append(meta,nameView,3);
             if(doc.optBoolean("missing"))append(meta,text("Arquivo não encontrado",13,ERROR,false),3);
             Action copy=action("Copiar Link MP4",R.drawable.ic_silly_copy,Color.TRANSPARENT,BLUE,true,()->copy(link));
