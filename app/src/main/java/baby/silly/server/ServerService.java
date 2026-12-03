@@ -30,7 +30,7 @@ public final class ServerService extends Service {
             JSONObject state = NativeBridge.serviceState();
             String status = state.optString("state");
             if ("error".equals(status) || "offline".equals(status)) { stopSelf(); return; }
-            String message = "online".equals(status) ? "Servidor HTTPS online" : "Conectando ao túnel HTTPS…";
+            String message = "online".equals(status) ? "Seus vídeos estão disponíveis" : "Preparando o acesso pela internet…";
             if (!message.equals(last)) {
                 getSystemService(NotificationManager.class).notify(ID, notification(message)); last = message;
             }
@@ -43,8 +43,8 @@ public final class ServerService extends Service {
         if (running) return START_NOT_STICKY;
         if (!NativeBridge.isReady()) { stopSelf(); return START_NOT_STICKY; }
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel("server","Servidor MP4",NotificationManager.IMPORTANCE_LOW));
-        Notification n = notification("Conectando ao túnel HTTPS…");
+        nm.createNotificationChannel(new NotificationChannel("server","Compartilhamento de vídeos",NotificationManager.IMPORTANCE_LOW));
+        Notification n = notification("Preparando o acesso pela internet…");
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else startForeground(ID,n);
         try {
@@ -68,7 +68,7 @@ public final class ServerService extends Service {
         PendingIntent stop = PendingIntent.getService(this,2,new Intent(this,ServerService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this,"server").setContentTitle("SILLY SERVER")
                 .setContentText(message).setSmallIcon(R.drawable.silly_notification).setContentIntent(open)
-                .setOngoing(true).addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"Parar",stop).build()).build();
+                .setOngoing(true).addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"Desligar",stop).build()).build();
     }
     @Override public void onDestroy() {
         running=false;handler.removeCallbacks(update);if(NativeBridge.isReady())NativeBridge.stop();

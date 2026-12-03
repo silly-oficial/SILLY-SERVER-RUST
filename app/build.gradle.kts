@@ -13,8 +13,8 @@ android {
         applicationId = "baby.silly.server"
         minSdk = 31
         targetSdk = 36
-        versionCode = 11
-        versionName = "3.0.3"
+        versionCode = 12
+        versionName = "3.0.4"
         ndk { abiFilters += selectedAbi }
     }
     packaging.jniLibs {

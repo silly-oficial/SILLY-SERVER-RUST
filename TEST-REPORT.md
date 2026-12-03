@@ -1,7 +1,2 @@
-# Validação 3.0.3
-## Diagnóstico confirmado da versão 3.0.2
-GitHub Actions run 47102363895 / artifact android-smoke: FATAL EXCEPTION main; java.lang.NullPointerException: Attempt to invoke virtual method 'android.view.WindowInsetsController com.android.internal.policy.DecorView.getWindowInsetsController()' on a null object reference; PhoneWindow.getInsetsController (PhoneWindow.java:4140), MainActivity.onCreate (MainActivity.java:156). Android exit-info: APP CRASH(EXCEPTION).
-## Correção e regressão
-A aparência das barras é aplicada por View.getWindowInsetsController() somente após attach, sem acesso prematuro a PhoneWindow.
-O workflow valida abertura limpa, reinício, catálogo inválido (sem apagá-lo), recuperação, visibilidade da Activity e ausência de crashes. Captura buffers de crash, logs completos e histórico de encerramento em caso de falha.
-A conclusão depende da execução do GitHub Actions correspondente. Ainda requer teste em aparelho ARM64 físico e túnel real; não há benchmark de RAM real.
+# Validação 3.0.4
+O GitHub Actions verifica testes Rust, APK ARM64 e abertura em emulador Android 36. O teste verifica também o aviso de bateria antes e depois da inclusão do pacote na lista de exceções do Android. Resultados dependem da execução correspondente. O aviso pode ser ocultado manualmente em aparelhos cujo fabricante tenha configurações de bateria próprias; ocultar o aviso não altera permissões. Testes em aparelho físico e medições de RAM continuam pendentes.

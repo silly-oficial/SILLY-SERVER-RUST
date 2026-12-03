@@ -1,4 +1,8 @@
 # Changelog
+## 3.0.4
+- Barra inferior integrada ao estilo dos cartões, ícones vetoriais centralizados e sombras leves.
+- Aviso de bateria atualizado ao retornar dos ajustes e durante uso; opção explícita de ocultar para aparelhos com ajustes próprios.
+- Textos simples na interface e nas notificações, sem alterar a contagem real de envios ou o núcleo Rust.
 ## 3.0.3
 - Corrige a causa comprovada do crash de abertura: PhoneWindow.getInsetsController() antes da criação do DecorView (NullPointerException em MainActivity.onCreate, reproduzida no emulador Android 36).
 - Aplica a aparência das barras do sistema somente em views anexadas à janela e mantém as margens de segurança.

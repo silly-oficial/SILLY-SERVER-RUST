@@ -33,14 +33,14 @@ final class NativeBridge {
             String error = init(app.getNoBackupFilesDir().getAbsolutePath(),
                     new File(app.getApplicationInfo().nativeLibraryDir, "libcloudflared.so").getAbsolutePath(), legacy, limit);
             if (error == null || !error.isEmpty()) {
-                setupError = "Não foi possível abrir o catálogo. Os vídeos não foram apagados.";
+                setupError = "Não foi possível abrir sua lista de vídeos. Seus arquivos estão seguros.";
                 android.util.Log.e("SillyServer","Falha na inicialização do catálogo");
                 return;
             }
             ready = true;
             setupError = "";
         } catch (LinkageError | RuntimeException e) {
-            setupError = "Não foi possível inicializar o servidor nativo (" + e.getClass().getSimpleName() + ").";
+            setupError = "Não foi possível preparar o app. Feche e abra novamente.";
             android.util.Log.e("SillyServer","Falha ao inicializar o núcleo nativo",e);
         }
     }

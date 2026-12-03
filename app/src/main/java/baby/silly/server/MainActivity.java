@@ -46,7 +46,7 @@ import java.util.Set;
 
 /** Native Android UI; HTTP, streaming, catalog and tunnel state remain in Rust. */
 public final class MainActivity extends Activity {
-    private static final int PICK=41, NOTIFY=42;
+    private static final int PICK=41, NOTIFY=42, BATTERY=43;
     private static final int INK=0xff081421, MUTED=0xff2f4b60, BLUE=0xff0877e8,
             WHITE=0xffffffff, GREEN=0xff13764e, ERROR=0xff9c283d, BLACK=0xff111214;
     private final Handler handler=new Handler(Looper.getMainLooper());
@@ -57,7 +57,8 @@ public final class MainActivity extends Activity {
     private Button toggle;
     private String oldVideos="", currentState="offline";
     private int currentLimit=8;
-    private final Runnable poll=new Runnable(){@Override public void run(){refresh();handler.postDelayed(this,1000);}};
+    private final Runnable poll=new Runnable(){@Override public void run(){refresh();refreshBattery();handler.postDelayed(this,1000);}};
+    private final Runnable batteryRecheck=this::refreshBattery;
     private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private boolean compact(){
         return getResources().getConfiguration().screenWidthDp < 355
@@ -128,6 +129,36 @@ public final class MainActivity extends Activity {
         button.setOnClickListener(v->click.run());
         return button;
     }
+    // Inline vector + label: the complete group is centered, not an icon pinned to the edge.
+    private Button dockAction(String title,int resource,boolean primary,Runnable click){
+        Button b=action(title,0,Color.TRANSPARENT,primary?WHITE:INK,false,click);
+        b.setMinHeight(dp(50));b.setMinimumHeight(dp(50));
+        b.setPadding(dp(9),dp(10),dp(9),dp(10));
+        b.setTextSize(14);b.setLetterSpacing(0);
+        b.setGravity(Gravity.CENTER);
+        b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        GradientDrawable surface=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                primary?new int[]{0xff263647,0xff101820}:new int[]{0xffffffff,0xffe5edf5});
+        surface.setCornerRadius(dp(25));
+        surface.setStroke(dp(1),primary?0xff344454:0xffdbe5ed);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(primary?0x30ffffff:0x220877e8),surface,rounded(WHITE,25)));
+        b.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+        b.setElevation(dp(primary?4:2));
+        b.setOutlineAmbientShadowColor(0xff62768a);b.setOutlineSpotShadowColor(0xff536a80);
+        updateDockAction(b,title,resource,primary?WHITE:INK);
+        return b;
+    }
+    private void updateDockAction(Button b,String title,int resource,int color){
+        android.graphics.drawable.Drawable glyph=getDrawable(resource);
+        if(glyph!=null){
+            glyph=glyph.mutate();glyph.setTint(color);glyph.setBounds(0,0,dp(19),dp(19));
+            android.text.SpannableString label=new android.text.SpannableString("\uFFFC\u2002"+title);
+            label.setSpan(new android.text.style.ImageSpan(glyph,android.text.style.DynamicDrawableSpan.ALIGN_CENTER),
+                    0,1,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            b.setText(label);
+        }else b.setText(title);
+        b.setContentDescription(title);
+    }
     private void updateAction(Button button,String title,int resource,int color){
         button.setText(title);
         button.setContentDescription(title);
@@ -190,56 +221,69 @@ public final class MainActivity extends Activity {
         TextView heading=text("Silly Server",31,INK,true);
         heading.setLetterSpacing(-.025f);append(page,heading,22);
 
-        battery=card();append(battery,text("Otimização de bateria ativa",17,INK,true),5);
-        append(battery,text("Permita que o servidor continue em segundo plano.",13,MUTED,false),5);
+        battery=card();append(battery,text("Mantenha o app funcionando",17,INK,true),6);
+        append(battery,text("Permita que o app continue compartilhando vídeos mesmo com a tela apagada.",14,MUTED,false),6);
         Button adjust=action("Ajustar bateria",0,Color.TRANSPARENT,BLUE,true,this::batterySettings);
-        battery.addView(adjust,new LinearLayout.LayoutParams(-2,-2));append(page,battery,12);
+        battery.addView(adjust,new LinearLayout.LayoutParams(-2,-2));
+        Button hide=action("Já ajustei / ocultar aviso",0,Color.TRANSPARENT,MUTED,true,()->{
+            getPreferences(MODE_PRIVATE).edit().putBoolean("battery_notice_dismissed",true).apply();
+            refreshBattery();
+        });
+        battery.addView(hide,new LinearLayout.LayoutParams(-2,-2));append(page,battery,12);
+        battery.setVisibility(View.GONE);
 
         LinearLayout connection=card(),head=row(),headText=column();
         addIcon(head,R.drawable.ic_silly_lock,38,19,10);
-        append(headText,text("Túnel HTTPS",18,INK,true),4);
+        append(headText,text("Acesso pela internet",18,INK,true),4);
         LinearLayout stateRow=row();
         statusDot=new View(this);statusDot.setBackground(rounded(MUTED,10));
         LinearLayout.LayoutParams dotParams=new LinearLayout.LayoutParams(dp(7),dp(7));dotParams.rightMargin=dp(6);
         stateRow.addView(statusDot,dotParams);
-        status=text("Servidor parado",14,MUTED,false);stateRow.addView(status,weighted());
+        status=text("Desligado",14,MUTED,false);stateRow.addView(status,weighted());
         append(headText,stateRow,0);head.addView(headText,weighted());append(connection,head,12);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);progress.setIndeterminateTintList(ColorStateList.valueOf(BLUE));
         progress.setBackground(rounded(0x80ffffff,4));
-        progress.setContentDescription("Conectando ao túnel HTTPS");progress.setVisibility(View.GONE);
+        progress.setContentDescription("Preparando o acesso");progress.setVisibility(View.GONE);
         LinearLayout.LayoutParams progressParams=new LinearLayout.LayoutParams(-1,dp(5));progressParams.bottomMargin=dp(12);
         connection.addView(progress,progressParams);
         detail=text("",14,INK,false);detail.setTextIsSelectable(true);
         detail.setPadding(dp(11),dp(10),dp(11),dp(10));detail.setBackground(rounded(0x94ffffff,13));append(connection,detail,10);
-        urlNote=text("A URL muda ao reiniciar o túnel.",13,MUTED,false);append(connection,urlNote,0);
+        urlNote=text("Os links mudam quando você liga o servidor novamente.",13,MUTED,false);append(connection,urlNote,0);
         divider(connection);
         viewers=text("",16,INK,true);append(connection,viewers,4);
-        append(connection,text("Estimativa dos últimos 90 segundos.",13,MUTED,false),5);
+        append(connection,text("Estimativa de quem acessou nos últimos 90 segundos.",13,MUTED,false),5);
         LinearLayout limitRow=compact()?column():row();
         counts=text("",14,MUTED,false);
         limitRow.addView(counts,compact()?fill():weighted());
-        Button limit=action("Alterar limite",0,Color.TRANSPARENT,BLUE,false,this::limitDialog);
+        Button limit=action("Mudar limite",0,Color.TRANSPARENT,BLUE,false,this::limitDialog);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=Gravity.END;
         limitRow.addView(limit,lp);append(connection,limitRow,0);
         append(page,connection,18);
-        append(page,text("Vídeos MP4",23,INK,true),12);
+        append(page,text("Vídeos",23,INK,true),12);
         videos=column();append(page,videos,0);
 
         LinearLayout dock=compact()?column():row();
-        dock.setPadding(dp(5),dp(5),dp(5),dp(5));
-        GradientDrawable dockBg=rounded(0xeaffffff,28);dockBg.setStroke(dp(1),WHITE);
-        dock.setBackground(dockBg);dock.setElevation(dp(10));dock.setClipChildren(false);
+        dock.setPadding(dp(7),dp(7),dp(7),dp(7));
+        GradientDrawable dockBg=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xfaffffff,0xf1e9f1f8});
+        dockBg.setCornerRadius(dp(30));dockBg.setStroke(dp(1),WHITE);
+        dock.setBackground(dockBg);dock.setElevation(dp(7));
+        dock.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+        dock.setOutlineAmbientShadowColor(0xff8495a6);dock.setOutlineSpotShadowColor(0xff687e91);
+        dock.setClipChildren(false);dock.setClipToPadding(false);
         content.setClipChildren(false);content.setClipToPadding(false);
-        toggle=action("Iniciar Servidor",R.drawable.ic_silly_play,BLACK,WHITE,false,this::toggle);
-        Button add=action("Adicionar MP4",R.drawable.ic_silly_add,0xfff0f2f5,INK,false,this::pick);
+        safe.setClipChildren(false);safe.setClipToPadding(false);
+        root.setClipChildren(false);root.setClipToPadding(false);
+        toggle=dockAction("Ligar servidor",R.drawable.ic_silly_power,true,this::toggle);
+        Button add=dockAction("Adicionar vídeo",R.drawable.ic_silly_add,false,this::pick);
         if(compact()){
             LinearLayout.LayoutParams primary=fill();primary.bottomMargin=dp(5);dock.addView(toggle,primary);dock.addView(add,fill());
         }else{
-            LinearLayout.LayoutParams primary=new LinearLayout.LayoutParams(0,-2,1.25f);primary.rightMargin=dp(5);
+            LinearLayout.LayoutParams primary=new LinearLayout.LayoutParams(0,-2,1.05f);primary.rightMargin=dp(7);
             dock.addView(toggle,primary);dock.addView(add,weighted());
         }
-        LinearLayout.LayoutParams dockParams=fill();dockParams.bottomMargin=dp(10);content.addView(dock,dockParams);
+        LinearLayout.LayoutParams dockParams=fill();dockParams.bottomMargin=dp(14);content.addView(dock,dockParams);
         setContentView(root);
         safe.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) {
@@ -262,14 +306,27 @@ public final class MainActivity extends Activity {
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS|WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
     }
     @Override protected void onResume(){super.onResume();refreshBattery();if(NativeBridge.isReady())NativeBridge.IO.execute(NativeBridge::validate);handler.removeCallbacks(poll);handler.post(poll);}
-    @Override protected void onPause(){handler.removeCallbacks(poll);super.onPause();}
+    @Override protected void onPause(){handler.removeCallbacks(poll);handler.removeCallbacks(batteryRecheck);super.onPause();}
+    @Override public void onWindowFocusChanged(boolean hasFocus){
+        super.onWindowFocusChanged(hasFocus);
+        if(hasFocus&&battery!=null){
+            refreshBattery();handler.removeCallbacks(batteryRecheck);handler.postDelayed(batteryRecheck,600);
+        }
+    }
     private void refreshBattery(){
-        boolean exempt=getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
-        battery.setVisibility(exempt?View.GONE:View.VISIBLE);
+        if(battery==null)return;
+        PowerManager manager=getSystemService(PowerManager.class);
+        boolean exempt=manager!=null&&manager.isIgnoringBatteryOptimizations(getPackageName());
+        boolean dismissed=getPreferences(MODE_PRIVATE).getBoolean("battery_notice_dismissed",false);
+        int visibility=exempt||dismissed?View.GONE:View.VISIBLE;
+        if(battery.getVisibility()!=visibility)battery.setVisibility(visibility);
     }
     private void batterySettings(){
-        try{startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+getPackageName())));}
-        catch(Exception e){notice("Abra os ajustes de bateria do Android.");}
+        try{startActivityForResult(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+getPackageName())),BATTERY);}
+        catch(Exception e){
+            try{startActivityForResult(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),BATTERY);}
+            catch(Exception ignored){notice("Abra os ajustes de bateria do Android.");}
+        }
     }
     private void refresh(){
         JSONObject s=NativeBridge.state();
@@ -277,27 +334,28 @@ public final class MainActivity extends Activity {
         currentState=next;currentLimit=s.optInt("limit",8);
         boolean online="online".equals(next),connecting="connecting".equals(next),running=online||connecting;
         if(changed||toggle.getContentDescription()==null){
-            updateAction(toggle,running?"Parar Servidor":"Iniciar Servidor",running?R.drawable.ic_silly_close:R.drawable.ic_silly_play,WHITE);
+            updateDockAction(toggle,running?"Desligar servidor":"Ligar servidor",running?R.drawable.ic_silly_stop:R.drawable.ic_silly_power,WHITE);
         }
         int indicator;
         switch(next){
-            case "online":status.setText("Online");indicator=GREEN;break;
-            case "connecting":status.setText("Conectando");indicator=BLUE;break;
-            case "error":status.setText("Erro");indicator=ERROR;break;
-            default:status.setText("Servidor parado");indicator=MUTED;
+            case "online":status.setText("Ligado");indicator=GREEN;break;
+            case "connecting":status.setText("Ligando…");indicator=BLUE;break;
+            case "error":status.setText("Não foi possível ligar");indicator=ERROR;break;
+            default:status.setText("Desligado");indicator=MUTED;
         }
         if(changed){status.setTextColor(indicator);statusDot.setBackground(rounded(indicator,10));}
         progress.setVisibility(connecting?View.VISIBLE:View.GONE);
         String address=s.optString("detail");
+        if("error".equals(next)&&NativeBridge.isReady())address="Confira sua internet e tente ligar novamente.";
         if(!address.contentEquals(detail.getText()))detail.setText(address);
         detail.setVisibility(address.isEmpty()?View.GONE:View.VISIBLE);
         urlNote.setVisibility(online?View.VISIBLE:View.GONE);
-        viewers.setText("Espectadores recentes: "+s.optInt("viewers",0));
-        counts.setText(s.optInt("active",0)+" de "+currentLimit+" transferências em andamento");
+        viewers.setText("Pessoas que assistiram recentemente: "+s.optInt("viewers",0));
+        counts.setText("Envios ativos: "+s.optInt("active",0)+" de "+currentLimit);
         JSONArray docs=s.optJSONArray("videos");if(docs==null)docs=new JSONArray();
         String serialized=docs.toString();if(serialized.equals(oldVideos))return;oldVideos=serialized;
         videos.removeAllViews();
-        if(docs.length()==0){LinearLayout c=card();append(c,text("Nenhum MP4 selecionado.",15,MUTED,false),0);append(videos,c,12);}
+        if(docs.length()==0){LinearLayout c=card();append(c,text("Nenhum vídeo adicionado.",15,MUTED,false),0);append(videos,c,12);}
         for(int i=0;i<docs.length();i++){
             JSONObject doc=docs.optJSONObject(i);if(doc==null)continue;
             long id=doc.optLong("id");String name=doc.optString("name","Vídeo MP4"),link=doc.optString("link");
@@ -306,8 +364,8 @@ public final class MainActivity extends Activity {
             addIcon(line,R.drawable.ic_silly_play,36,20,10);
             TextView nameView=text(name,16,INK,true);nameView.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
             append(meta,nameView,3);
-            if(doc.optBoolean("missing"))append(meta,text("Arquivo não encontrado",13,ERROR,false),3);
-            Button copy=action("Copiar Link MP4",R.drawable.ic_silly_copy,Color.TRANSPARENT,BLUE,true,()->copy(link));
+            if(doc.optBoolean("missing"))append(meta,text("Vídeo indisponível",13,ERROR,false),3);
+            Button copy=action("Copiar link",R.drawable.ic_silly_copy,Color.TRANSPARENT,BLUE,true,()->copy(link));
             copy.setEnabled(!link.isEmpty());copy.setAlpha(link.isEmpty()?.45f:1f);
             meta.addView(copy,fill());line.addView(meta,weighted());
             View remove=removeAction(name,id);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(48),dp(48));p.leftMargin=dp(4);
@@ -319,10 +377,14 @@ public final class MainActivity extends Activity {
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("video/mp4").addCategory(Intent.CATEGORY_OPENABLE)
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        try{startActivityForResult(i,PICK);}catch(Exception e){notice("Seletor de arquivos indisponível.");}
+        try{startActivityForResult(i,PICK);}catch(Exception e){notice("Não foi possível abrir seus arquivos.");}
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==BATTERY){
+            refreshBattery();handler.removeCallbacks(batteryRecheck);handler.postDelayed(batteryRecheck,600);
+            return;
+        }
         if(request!=PICK||result!=RESULT_OK||data==null)return;
         Set<String> uris=new LinkedHashSet<>();
         if(data.getData()!=null)uris.add(data.getData().toString());
@@ -332,13 +394,13 @@ public final class MainActivity extends Activity {
         work(()->{
             int added=0;String last="";
             for(String uri:uris){last=NativeBridge.add(uri);if("MP4 adicionado.".equals(last))added++;}
-            NativeBridge.validate();return uris.size()==1?last:added+" MP4 adicionado(s). "+last;
+            NativeBridge.validate();return uris.size()==1?friendly(last):added+" de "+uris.size()+" vídeos adicionados.";
         });
     }
     private void limitDialog(){
         if(!NativeBridge.isReady()){notice(NativeBridge.initializationError());return;}
         EditText input=new EditText(this);input.setInputType(InputType.TYPE_CLASS_NUMBER);input.setText(Integer.toString(currentLimit));input.setSelectAllOnFocus(true);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Limite de transmissões (1 a 32)").setView(input)
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Quantos envios ao mesmo tempo?").setMessage("Escolha de 1 a 32. Um número menor pode ajudar em conexões mais lentas.").setView(input)
                 .setNegativeButton("Cancelar",null).setPositiveButton("Salvar",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             int n;try{n=Integer.parseInt(input.getText().toString());}catch(NumberFormatException e){n=0;}
@@ -360,17 +422,24 @@ public final class MainActivity extends Activity {
     }
     private void startServer(){
         try{startForegroundService(new Intent(this,ServerService.class));}
-        catch(RuntimeException e){notice("Não foi possível iniciar o serviço.");}
+        catch(RuntimeException e){notice("Não foi possível ligar o servidor.");}
     }
     private void copy(String link){
         if(link.isEmpty())return;
-        ClipData clip=ClipData.newPlainText("Link MP4",link);PersistableBundle extra=new PersistableBundle();
+        ClipData clip=ClipData.newPlainText("Link do vídeo",link);PersistableBundle extra=new PersistableBundle();
         extra.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extra);
-        getSystemService(ClipboardManager.class).setPrimaryClip(clip);notice("Link MP4 copiado.");
+        getSystemService(ClipboardManager.class).setPrimaryClip(clip);notice("Link copiado.");
     }
     private interface Operation{String run();}
     private void work(Operation op){NativeBridge.IO.execute(()->{
         String result=op.run();runOnUiThread(()->{if(!isDestroyed()){notice(result);refresh();}});
     });}
-    private void notice(String message){if(message!=null&&!message.isEmpty())Toast.makeText(this,message,Toast.LENGTH_SHORT).show();}
+    private String friendly(String message){
+        if(message==null)return "";
+        return message.replace("MP4 adicionado.","Vídeo adicionado.")
+                .replace("Arquivo já está na lista.","Esse vídeo já foi adicionado.")
+                .replace("Removido da lista.","Vídeo removido.")
+                .replace("Limite salvo.","Limite atualizado.");
+    }
+    private void notice(String message){if(message!=null&&!message.isEmpty())Toast.makeText(this,friendly(message),Toast.LENGTH_SHORT).show();}
 }
