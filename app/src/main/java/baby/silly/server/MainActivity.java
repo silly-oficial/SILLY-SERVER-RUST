@@ -60,7 +60,7 @@ public final class MainActivity extends Activity {
     private final Runnable poll=new Runnable(){@Override public void run(){refresh();handler.postDelayed(this,1000);}};
     private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private boolean compact(){
-        return getResources().getConfiguration().screenWidthDp < 345
+        return getResources().getConfiguration().screenWidthDp < 355
                 || getResources().getConfiguration().fontScale > 1.25f;
     }
     private GradientDrawable rounded(int color,int radius){
@@ -198,6 +198,8 @@ public final class MainActivity extends Activity {
         safe.setOnApplyWindowInsetsListener((v,insets)->{
             android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
             safe.setPadding(bars.left,bars.top,bars.right,bars.bottom);
+            int width=Math.min(dp(620),safe.getWidth()-bars.left-bars.right-dp(36));
+            if(width>0&&contentParams.width!=width){contentParams.width=width;content.setLayoutParams(contentParams);}
             return insets;
         });
         safe.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
@@ -295,7 +297,7 @@ public final class MainActivity extends Activity {
             case "error":status.setText("Erro");indicator=ERROR;break;
             default:status.setText("Servidor parado");indicator=MUTED;
         }
-        status.setTextColor(indicator);statusDot.setBackground(rounded(indicator,10));
+        if(changed){status.setTextColor(indicator);statusDot.setBackground(rounded(indicator,10));}
         progress.setVisibility(connecting?View.VISIBLE:View.GONE);
         String address=s.optString("detail");
         if(!address.contentEquals(detail.getText()))detail.setText(address);
