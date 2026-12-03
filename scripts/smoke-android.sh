@@ -2,15 +2,28 @@
 set -euo pipefail
 pkg=baby.silly.server
 mkdir -p smoke-artifacts
-trap 'adb logcat -d -t 2000 > smoke-artifacts/logcat.txt || true' EXIT
+capture() {
+    local rc=$?
+    trap - EXIT
+    adb logcat -b crash -d > smoke-artifacts/crash.txt || true
+    adb logcat -b all -d > smoke-artifacts/logcat.txt || true
+    adb shell dumpsys activity exit-info "$pkg" > smoke-artifacts/exit-info.txt || true
+    adb shell dumpsys activity activities > smoke-artifacts/activities.txt || true
+    if [ "$rc" -ne 0 ]; then
+        cat smoke-artifacts/crash.txt smoke-artifacts/exit-info.txt
+        grep -E 'AndroidRuntime|SillyServer|baby.silly.server|Fatal signal|Abort message' smoke-artifacts/logcat.txt | tail -150 || true
+    fi
+    exit "$rc"
+}
+trap capture EXIT
 adb shell input keyevent 82
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell pm clear "$pkg"
-adb logcat -c
+adb logcat -b all -c
 launch() {
     adb shell am start -W -n "$pkg/.MainActivity" | tee smoke-artifacts/start-"$1".txt
     sleep 4
-    adb shell pidof "$pkg" | grep -E '[0-9]+'
+    if ! adb shell pidof "$pkg" | grep -E '[0-9]+'; then echo "App encerrou após abertura"; return 1; fi
     adb shell uiautomator dump /sdcard/silly-window.xml
     adb pull /sdcard/silly-window.xml smoke-artifacts/window-"$1".xml
     adb exec-out screencap -p > smoke-artifacts/screen-"$1".png
