@@ -111,13 +111,13 @@ impl App {
     }
     fn add(&self,uri:String)->Result<String,String>{
         if !uri.starts_with("content:"){return Err("Selecione um arquivo pelo seletor Android.".into());}
-        let mut c=self.catalog.lock().unwrap();
-        if c.documents.iter().any(|d|d.uri==uri){return Ok("Arquivo já está na lista.".into());}
+        if self.catalog.lock().unwrap().documents.iter().any(|d|d.uri==uri){return Ok("Arquivo já está na lista.".into());}
         let name=self.platform.call_string("takeDocument",&uri)?;
         let result=(||{
             let mut f=self.platform.open(&uri).ok_or("Arquivo indisponível.")?;
             let n=f.seek(SeekFrom::End(0)).map_err(|_|"Esse provedor não permite avanço no vídeo. Selecione um MP4 salvo no aparelho.")?;
             if n==0{return Err("O arquivo está vazio.".into());}
+            let mut c=self.catalog.lock().unwrap();
             let mut next=c.clone();
             next.last_id=next.last_id.checked_add(1).ok_or("Limite de identificadores atingido.")?;
             next.documents.push(Document{id:next.last_id,uri:uri.clone(),name,legacy:None,missing:false});

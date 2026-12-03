@@ -56,7 +56,7 @@ final class NativeBridge {
         try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
                 String candidate = cursor.getString(0);
-                if (candidate != null && !candidate.isBlank()) name = candidate.substring(0, Math.min(candidate.length(), 250));
+                if (candidate != null && !candidate.trim().isEmpty()) name = candidate.substring(0, Math.min(candidate.length(), 250));
             }
         }
         resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -78,7 +78,8 @@ final class NativeBridge {
             if (connection.getResponseCode() != 200) return false;
             byte[] expected = token.getBytes(StandardCharsets.US_ASCII);
             try (InputStream in = connection.getInputStream()) {
-                byte[] actual = in.readNBytes(expected.length);
+                byte[] actual = new byte[expected.length];
+                new java.io.DataInputStream(in).readFully(actual);
                 return Arrays.equals(actual, expected) && in.read() == -1;
             }
         } catch (Exception e) { return false; }
