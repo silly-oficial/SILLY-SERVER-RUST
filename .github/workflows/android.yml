@@ -1,0 +1,90 @@
+name: Silly Server Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.apk.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Instalar Android SDK 36
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          cmdline-tools-version: '13114758'
+          packages: 'platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Compilar cloudflared para Android ARM64
+        run: ./scripts/build-cloudflared.sh
+      - name: Validar e gerar APK debug
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Preparar APK assinado
+        id: apk
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^ *versionName = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' app/build.gradle.kts)"
+          test -n "$version"
+          apk="SillyServer-v$version-arm64-debug.apk"
+          mkdir -p release-artifacts
+          cp app/build/outputs/apk/debug/app-debug.apk "release-artifacts/$apk"
+          "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify "release-artifacts/$apk"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SillyServer-APK
+          path: release-artifacts/*.apk
+          if-no-files-found: error
+
+  direct-apk:
+    name: Disponibilizar APK direto
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: android
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.android.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SillyServer-APK
+          path: apk
+      - name: Anexar APK ao rascunho da versão
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          apk="SillyServer-v$VERSION-arm64-debug.apk"
+          release="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            | jq -s -r --arg tag "$tag" 'add | map(select(.tag_name == $tag)) | first | .id // empty')"
+          if [ -z "$release" ]; then
+            release="$(gh api "repos/$GITHUB_REPOSITORY/releases" --method POST \
+              -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+              -f name="Silly Server $VERSION (APK debug ARM64)" -F draft=true -F prerelease=true --jq '.id')"
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/releases/$release/assets" \
+            | jq -e --arg apk "$apk" 'any(.[]; .name == $apk and .state == "uploaded")' >/dev/null; then
+            echo "O APK já está anexado."
+            exit 0
+          fi
+          curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary "@apk/$apk" \
+            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release/assets?name=$apk" \
+            | jq -e 'select(.state == "uploaded") | {name,browser_download_url}'
