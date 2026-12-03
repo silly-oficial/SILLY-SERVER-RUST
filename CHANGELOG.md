@@ -1,4 +1,8 @@
 # Changelog
+## 3.0.3
+- Corrige a causa comprovada do crash de abertura: PhoneWindow.getInsetsController() antes da criação do DecorView (NullPointerException em MainActivity.onCreate, reproduzida no emulador Android 36).
+- Aplica a aparência das barras do sistema somente em views anexadas à janela e mantém as margens de segurança.
+- Mantém as otimizações de streaming Rust e o túnel da versão 3.0.2.
 ## 3.0.2
 - Inicialização JNI protegida; catálogo existente não é regravado na abertura; erros não encerram a interface.
 - Substitui classes de interface personalizadas por widgets Android, preservando ícones, cartões, progresso e margens.

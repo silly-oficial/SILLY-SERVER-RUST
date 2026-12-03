@@ -24,6 +24,7 @@ launch() {
     adb shell am start -W -n "$pkg/.MainActivity" | tee smoke-artifacts/start-"$1".txt
     sleep 4
     if ! adb shell pidof "$pkg" | grep -E '[0-9]+'; then echo "App encerrou após abertura"; return 1; fi
+    adb shell dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" | grep -F "$pkg/.MainActivity"
     adb shell uiautomator dump /sdcard/silly-window.xml
     adb pull /sdcard/silly-window.xml smoke-artifacts/window-"$1".xml
     adb exec-out screencap -p > smoke-artifacts/screen-"$1".png
@@ -46,7 +47,7 @@ test "$(adb shell "run-as $pkg cat no_backup/catalog.json" | tr -d '\r')" = inva
 adb shell am force-stop "$pkg"
 adb shell pm clear "$pkg"
 launch recovery "Servidor parado"
-adb logcat -d -s AndroidRuntime:E > smoke-artifacts/android-runtime.txt
+adb logcat -b crash -d > smoke-artifacts/android-runtime.txt
 if grep -F "Process: $pkg," smoke-artifacts/android-runtime.txt; then
     echo 'Crash do aplicativo durante a verificação' >&2
     exit 1

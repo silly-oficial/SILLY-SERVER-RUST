@@ -153,10 +153,6 @@ public final class MainActivity extends Activity {
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         getWindow().setStatusBarContrastEnforced(false);
         getWindow().setNavigationBarContrastEnforced(false);
-        WindowInsetsController controller=getWindow().getInsetsController();
-        if(controller!=null)controller.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS|WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
         FrameLayout root=new FrameLayout(this);
         root.setBackgroundColor(0xfff2f4f8);
         View sky=new View(this);
@@ -173,6 +169,10 @@ public final class MainActivity extends Activity {
         contentParams.leftMargin=dp(18);contentParams.rightMargin=dp(18);
         safe.addView(content,contentParams);
         safe.setOnApplyWindowInsetsListener((v,insets)->{
+            // This callback runs with the view attached to its window. Never call
+            // PhoneWindow.getInsetsController() before decor creation: Android 36
+            // can throw NullPointerException before returning a controller.
+            applySystemBarAppearance(v);
             android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
             safe.setPadding(bars.left,bars.top,bars.right,bars.bottom);
             return insets;
@@ -240,7 +240,26 @@ public final class MainActivity extends Activity {
             dock.addView(toggle,primary);dock.addView(add,weighted());
         }
         LinearLayout.LayoutParams dockParams=fill();dockParams.bottomMargin=dp(10);content.addView(dock,dockParams);
-        setContentView(root);safe.requestApplyInsets();refresh();
+        setContentView(root);
+        safe.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {
+                applySystemBarAppearance(view);
+                view.requestApplyInsets();
+            }
+            @Override public void onViewDetachedFromWindow(View view) {}
+        });
+        if(safe.isAttachedToWindow()) {
+            applySystemBarAppearance(safe);
+            safe.requestApplyInsets();
+        }
+        refresh();
+    }
+    private void applySystemBarAppearance(View view){
+        if(!view.isAttachedToWindow())return;
+        WindowInsetsController controller=view.getWindowInsetsController();
+        if(controller!=null)controller.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS|WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
     }
     @Override protected void onResume(){super.onResume();refreshBattery();if(NativeBridge.isReady())NativeBridge.IO.execute(NativeBridge::validate);handler.removeCallbacks(poll);handler.post(poll);}
     @Override protected void onPause(){handler.removeCallbacks(poll);super.onPause();}
